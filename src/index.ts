@@ -21,53 +21,125 @@ async function getAccessToken(): Promise<{
 }
 
 async function makeRequest(url: string): Promise<{
-  url: string;
-  tokenAcquired: boolean;
-  tokenError?: string;
-  status?: number;
-  statusText?: string;
-  headers?: Record<string, string>;
-  body?: string;
-  error?: string;
+  request: {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    timestamp: string;
+  };
+  authentication: {
+    tokenAcquired: boolean;
+    tokenError?: string;
+  };
+  response?: {
+    status: number;
+    statusText: string;
+    headers: Record<string, string>;
+    body: string;
+    bodyLengthBytes: number;
+    bodyTruncated: boolean;
+    contentType: string | null;
+    redirected: boolean;
+    finalUrl: string;
+  };
+  timing: {
+    startTime: string;
+    endTime: string;
+    durationMs: number;
+    timedOut: boolean;
+  };
+  error?: {
+    message: string;
+    type: string;
+  };
 }> {
+  const startTime = new Date();
   const { token, error: tokenError } = await getAccessToken();
 
-  const headers: Record<string, string> = {};
+  const requestHeaders: Record<string, string> = {};
   if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+    requestHeaders["Authorization"] = `Bearer ${token}`;
   }
+
+  const TIMEOUT_MS = 30_000;
 
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
+    const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
     const response = await fetch(url, {
-      headers,
+      method: "GET",
+      headers: requestHeaders,
       signal: controller.signal,
+      redirect: "follow",
     });
     clearTimeout(timeout);
 
+    const endTime = new Date();
     const body = await response.text();
     const responseHeaders: Record<string, string> = {};
     response.headers.forEach((value, key) => {
       responseHeaders[key] = value;
     });
 
+    const contentType = response.headers.get("content-type");
+
     return {
-      url,
-      tokenAcquired: !!token,
-      ...(tokenError ? { tokenError } : {}),
-      status: response.status,
-      statusText: response.statusText,
-      headers: responseHeaders,
-      body: body.length > 5000 ? body.substring(0, 5000) + "...(truncated)" : body,
+      request: {
+        url,
+        method: "GET",
+        headers: requestHeaders,
+        timestamp: startTime.toISOString(),
+      },
+      authentication: {
+        tokenAcquired: !!token,
+        ...(tokenError ? { tokenError } : {}),
+      },
+      response: {
+        status: response.status,
+        statusText: response.statusText,
+        headers: responseHeaders,
+        body: body.length > 5000 ? body.substring(0, 5000) + "...(truncated)" : body,
+        bodyLengthBytes: new TextEncoder().encode(body).length,
+        bodyTruncated: body.length > 5000,
+        contentType,
+        redirected: response.redirected,
+        finalUrl: response.url,
+      },
+      timing: {
+        startTime: startTime.toISOString(),
+        endTime: endTime.toISOString(),
+        durationMs: endTime.getTime() - startTime.getTime(),
+        timedOut: false,
+      },
     };
   } catch (error: any) {
+    const endTime = new Date();
+    const isTimeout = error.name === "AbortError";
+
     return {
-      url,
-      tokenAcquired: !!token,
-      ...(tokenError ? { tokenError } : {}),
-      error: error.message || String(error),
+      request: {
+        url,
+        method: "GET",
+        headers: requestHeaders,
+        timestamp: startTime.toISOString(),
+      },
+      authentication: {
+        tokenAcquired: !!token,
+        ...(tokenError ? { tokenError } : {}),
+      },
+      timing: {
+        startTime: startTime.toISOString(),
+        endTime: endTime.toISOString(),
+        durationMs: endTime.getTime() - startTime.getTime(),
+        timedOut: isTimeout,
+      },
+      error: {
+        message: isTimeout
+          ? `Request timed out after ${TIMEOUT_MS / 1000} seconds`
+          : (error.message || String(error)),
+        type: isTimeout ? "TIMEOUT" : (error.code || error.name || "UNKNOWN"),
+      },
     };
   }
 }
