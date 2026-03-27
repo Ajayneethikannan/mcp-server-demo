@@ -1,7 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
 import { GoogleAuth } from "google-auth-library";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 const auth = new GoogleAuth();
@@ -122,31 +123,35 @@ mcpServer.tool(
   }
 );
 
-// Set up Express for SSE transport
+// Set up Express for Streamable HTTP transport
 const app = express();
 app.use(express.json());
 
-const transports: Record<string, SSEServerTransport> = {};
+const transports: Record<string, StreamableHTTPServerTransport> = {};
 
-app.get("/sse", async (req, res) => {
-  const transport = new SSEServerTransport("/messages", res);
-  transports[transport.sessionId] = transport;
+app.all("/mcp", async (req, res) => {
+  const sessionId = req.headers["mcp-session-id"] as string | undefined;
 
-  res.on("close", () => {
-    delete transports[transport.sessionId];
-  });
-
-  await mcpServer.connect(transport);
-});
-
-app.post("/messages", async (req, res) => {
-  const sessionId = req.query.sessionId as string;
-  const transport = transports[sessionId];
-  if (!transport) {
-    res.status(400).send("No transport found for session");
+  if (sessionId && transports[sessionId]) {
+    await transports[sessionId].handleRequest(req, res, req.body);
     return;
   }
-  await transport.handlePostMessage(req, res);
+
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: () => randomUUID(),
+    onsessioninitialized: (id) => {
+      transports[id] = transport;
+    },
+  });
+
+  transport.onclose = () => {
+    if (transport.sessionId) {
+      delete transports[transport.sessionId];
+    }
+  };
+
+  await mcpServer.connect(transport);
+  await transport.handleRequest(req, res, req.body);
 });
 
 // Health check
